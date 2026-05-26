@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Notebook
+.ipynb_checkpoints/
+
+# Local artifacts (per-user watchlists & captured media stay local)
+alerts.log
+snapshots/
+criminals/
+sample_criminals/
+python/*.mp4
+python/*.avi
+python/*.mov
+notebooks/*.mp4
+violation_*.png
+sentryeye_*.png
+
+# Editors / OS
+.DS_Store
+.vscode/
+.idea/

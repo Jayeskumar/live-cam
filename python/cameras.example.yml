@@ -1,0 +1,24 @@
+# Example multi-camera config consumed by multi_camera.py
+#
+#   python multi_camera.py --config cameras.example.yml --watchlist ./criminals
+#
+# Each camera spawns its own worker process running the full pipeline.
+
+cameras:
+  - name: front-door
+    source: 0                 # webcam index 0
+    threshold_weapon: 0.40
+    threshold_violence: 0.65
+    threshold_face: 0.55
+
+  - name: lobby-cctv
+    source: rtsp://admin:pass@192.168.1.50:554/Streaming/Channels/101
+    threshold_weapon: 0.35
+    threshold_violence: 0.70
+    threshold_face: 0.50
+
+  - name: parking-mjpeg
+    source: http://camera.local:8080/video.mjpg
+    threshold_weapon: 0.50
+    threshold_violence: 0.70
+    threshold_face: 0.55
