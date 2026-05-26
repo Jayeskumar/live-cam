@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live Violence & Watchlist Detector</title>
+<style>
+  :root {
+    --bg: #0b0d12;
+    --panel: #141821;
+    --border: #232936;
+    --text: #e8ecf3;
+    --muted: #8a93a6;
+    --accent: #4f8cff;
+    --danger: #ff3b3b;
+    --warn: #ffb020;
+    --purple: #b557ff;
+    --ok: #2ecc71;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; height: 100%; }
+  .app { display: grid; grid-template-columns: 1fr 380px; gap: 14px; padding: 14px; height: 100vh; }
+  .stage { position: relative; background: #000; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  video, canvas.overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .banner {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+    background: var(--danger); color: #fff; padding: 10px 18px; border-radius: 8px;
+    font-weight: 700; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    opacity: 0; transition: opacity 0.15s ease; pointer-events: none; max-width: 80%; text-align: center;
+  }
+  .banner.show { opacity: 1; animation: pulse 0.8s ease infinite alternate; }
+  @keyframes pulse { from { transform: translateX(-50%) scale(1); } to { transform: translateX(-50%) scale(1.04); } }
+  .badge { position: absolute; top: 12px; left: 12px; background: rgba(0,0,0,0.55); padding: 6px 10px; border-radius: 6px; font-size: 12px; color: var(--muted); }
+  .badge .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
+  .badge.live .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .side { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding-right: 4px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .panel h2 { margin: 0; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 1px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  button { background: var(--accent); color: #fff; border: 0; padding: 9px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; }
+  button.secondary { background: #2a3142; }
+  button.danger { background: #5a2a2a; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  input[type="text"], input[type="file"] { background: #0a0c11; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 13px; flex: 1; min-width: 0; }
+  label { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
+  .toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .log { overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: #0a0c11; min-height: 160px; max-height: 240px; }
+  .log .entry { padding: 4px 0; border-bottom: 1px dashed #232936; }
+  .log .entry:last-child { border-bottom: 0; }
+  .log .ts { color: var(--muted); margin-right: 6px; }
+  .log .knife { color: var(--danger); font-weight: 700; }
+  .log .fight { color: var(--warn); font-weight: 700; }
+  .log .punch { color: var(--purple); font-weight: 700; }
+  .log .watchlist { color: var(--purple); font-weight: 700; }
+  .log .info { color: var(--muted); }
+  .stats { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .empty { color: var(--muted); font-style: italic; }
+  .watch-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+  .watch-item { display: flex; gap: 8px; align-items: center; background: #0a0c11; border: 1px solid var(--border); border-radius: 6px; padding: 6px; }
+  .watch-item img { width: 44px; height: 44px; border-radius: 4px; object-fit: cover; }
+  .watch-item .name { flex: 1; font-size: 13px; }
+  .watch-item button { padding: 4px 8px; font-size: 11px; background: #5a2a2a; }
+  .span2 { grid-column: 1 / -1; }
+  .modelstatus { font-size: 11px; color: var(--muted); }
+  .modelstatus .ready { color: var(--ok); }
+  .modelstatus .pending { color: var(--warn); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="stage" id="stage">
+    <video id="video" autoplay muted playsinline></video>
+    <canvas class="overlay" id="overlay"></canvas>
+    <div class="badge" id="badge"><span class="dot"></span><span id="badgeText">Idle</span></div>
+    <div class="banner" id="banner">⚠ VIOLATION</div>
+  </div>
+
+  <div class="side">
+    <div class="panel">
+      <h2>Controls</h2>
+      <div class="row">
+        <button id="startBtn">Start camera</button>
+        <button id="stopBtn" class="secondary" disabled>Stop</button>
+      </div>
+      <div class="modelstatus">
+        objects: <span id="msObj" class="pending">…</span> ·
+        pose: <span id="msPose" class="pending">…</span> ·
+        face: <span id="msFace" class="pending">off</span>
+      </div>
+      <label>
+        Object confidence <span id="sensVal" style="color:var(--muted);">0.50</span>
+        <input id="sensitivity" type="range" min="0.3" max="0.8" step="0.05" value="0.5">
+      </label>
+      <label>
+        Fight motion threshold <span id="motionVal" style="color:var(--muted);">22</span>
+        <input id="motion" type="range" min="5" max="60" step="1" value="22">
+      </label>
+      <label>
+        Punch velocity (px/s) <span id="punchVal" style="color:var(--muted);">900</span>
+        <input id="punchVel" type="range" min="300" max="2500" step="50" value="900">
+      </label>
+      <label>
+        Face match threshold <span id="faceVal" style="color:var(--muted);">0.55</span>
+        <input id="faceThresh" type="range" min="0.35" max="0.75" step="0.01" value="0.55">
+      </label>
+      <div class="toggles">
+        <label class="inline"><input type="checkbox" id="optBanner" checked> Banner</label>
+        <label class="inline"><input type="checkbox" id="optSound" checked> Sound</label>
+        <label class="inline"><input type="checkbox" id="optNotify" checked> Browser notify</label>
+        <label class="inline"><input type="checkbox" id="optSnap" checked> Save snapshot</label>
+        <label class="inline"><input type="checkbox" id="optPunch" checked> Punch detect</label>
+        <label class="inline"><input type="checkbox" id="optFace"> Face match</label>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Watchlist (face match)</h2>
+      <div class="row">
+        <input type="text" id="watchName" placeholder="Name / label">
+      </div>
+      <div class="row">
+        <input type="file" id="watchFile" accept="image/*">
+        <button id="watchAdd">Add</button>
+      </div>
+      <div id="watchList" class="watch-list"><div class="empty">No watchlist entries.</div></div>
+    </div>
+
+    <div class="panel">
+      <h2>Stats</h2>
+      <div class="stats">
+        <span id="fps">— fps</span>
+        <span id="counts">persons: 0</span>
+        <span id="faceCount">faces: 0</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Event log</h2>
+      <div class="log" id="log"><div class="empty">No events yet.</div></div>
+      <div class="row">
+        <button id="clearLog" class="secondary" style="flex:1;">Clear</button>
+        <button id="downloadLog" class="secondary" style="flex:1;">Download .txt</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d');
+  const banner = $('banner'), badge = $('badge'), badgeText = $('badgeText');
+  const startBtn = $('startBtn'), stopBtn = $('stopBtn');
+  const fpsEl = $('fps'), countsEl = $('counts'), faceCountEl = $('faceCount');
+  const logEl = $('log');
+  const sensitivity = $('sensitivity'), sensVal = $('sensVal');
+  const motionInput = $('motion'), motionVal = $('motionVal');
+  const punchVel = $('punchVel'), punchVal = $('punchVal');
+  const faceThresh = $('faceThresh'), faceVal = $('faceVal');
+  const optBanner = $('optBanner'), optSound = $('optSound'), optNotify = $('optNotify');
+  const optSnap = $('optSnap'), optPunch = $('optPunch'), optFace = $('optFace');
+  const watchName = $('watchName'), watchFile = $('watchFile'), watchAdd = $('watchAdd');
+  const watchListEl = $('watchList');
+  const msObj = $('msObj'), msPose = $('msPose'), msFace = $('msFace');
+
+  const bind = (input, span, fmt = (v) => v) => input.addEventListener('input', () => span.textContent = fmt(input.value));
+  bind(sensitivity, sensVal, (v) => parseFloat(v).toFixed(2));
+  bind(motionInput, motionVal);
+  bind(punchVel, punchVal);
+  bind(faceThresh, faceVal, (v) => parseFloat(v).toFixed(2));
+
+  const WEAPON_CLASSES = new Set(['knife', 'scissors', 'baseball bat']);
+  const ALERT_COOLDOWN_MS = 3000;
+  const lastAlert = {};
+
+  let objModel = null, poseDetector = null;
+  let faceModelsLoaded = false, faceLoading = null;
+  let stream = null, running = false;
+  let lastFrameTime = 0, frameCount = 0;
+  let prevGray = null;
+  let logEntries = [];
+  let bannerHideTimer = null;
+  let watchlist = [];
+  const wristHistory = new Map();
+  let cachedFaceDetections = [];
+
+  function setBadge(text, live) { badgeText.textContent = text; badge.classList.toggle('live', !!live); }
+  function setStatus(el, text, cls) { el.textContent = text; el.className = cls; }
+
+  function showBanner(msg) {
+    if (!optBanner.checked) return;
+    banner.textContent = '⚠ ' + msg;
+    banner.classList.add('show');
+    clearTimeout(bannerHideTimer);
+    bannerHideTimer = setTimeout(() => banner.classList.remove('show'), 2200);
+  }
+
+  let audioCtx = null;
+  function beep(kind) {
+    if (!optSound.checked) return;
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'square';
+      const freq = kind === 'knife' ? 880 : kind === 'punch' ? 1000 : kind === 'watchlist' ? 540 : 660;
+      o.frequency.value = freq;
+      g.gain.value = 0.12;
+      o.connect(g).connect(audioCtx.destination);
+      const t = audioCtx.currentTime;
+      o.start(t);
+      o.frequency.setValueAtTime(o.frequency.value, t);
+      o.frequency.setValueAtTime(o.frequency.value * 1.4, t + 0.12);
+      o.stop(t + 0.32);
+    } catch (e) {}
+  }
+
+  function browserNotify(title, body) {
+    if (!optNotify.checked) return;
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    new Notification(title, { body });
+  }
+
+  function saveSnapshot(label) {
+    if (!optSnap.checked) return;
+    const snap = document.createElement('canvas');
+    snap.width = overlay.width; snap.height = overlay.height;
+    const sctx = snap.getContext('2d');
+    sctx.drawImage(video, 0, 0, snap.width, snap.height);
+    sctx.drawImage(overlay, 0, 0);
+    snap.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      a.href = url; a.download = `violation_${label}_${ts}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+  }
+
+  function logEvent(kind, message) {
+    const ts = new Date();
+    logEntries.push({ iso: ts.toISOString(), kind, message });
+    if (logEl.querySelector('.empty')) logEl.innerHTML = '';
+    const entry = document.createElement('div');
+    entry.className = 'entry';
+    entry.innerHTML = `<span class="ts">${ts.toLocaleTimeString()}</span><span class="${kind}">${message}</span>`;
+    logEl.prepend(entry);
+    while (logEl.children.length > 200) logEl.removeChild(logEl.lastChild);
+    console.warn(`[${ts.toISOString()}] ${kind.toUpperCase()}: ${message}`);
+  }
+
+  function alertOnce(key, kind, label, message) {
+    const now = performance.now();
+    if (lastAlert[key] && now - lastAlert[key] < ALERT_COOLDOWN_MS) return;
+    lastAlert[key] = now;
+    logEvent(kind, message);
+    showBanner(message);
+    beep(kind);
+    browserNotify('Violation detected', message);
+    saveSnapshot(label);
+  }
+
+  function iou(a, b) {
+    const x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+    const x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h);
+    if (x2 <= x1 || y2 <= y1) return { iou: 0, overlap: null };
+    const inter = (x2 - x1) * (y2 - y1);
+    const ua = a.w * a.h + b.w * b.h - inter;
+    return { iou: inter / ua, overlap: { x: x1, y: y1, w: x2 - x1, h: y2 - y1 } };
+  }
+
+  function getGrayFromVideo(w, h) {
+    const tmp = document.createElement('canvas');
+    tmp.width = w; tmp.height = h;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.drawImage(video, 0, 0, w, h);
+    const img = tctx.getImageData(0, 0, w, h);
+    const gray = new Uint8ClampedArray(w * h);
+    for (let i = 0, j = 0; i < img.data.length; i += 4, j++) {
+      gray[j] = (img.data[i] * 0.299 + img.data[i + 1] * 0.587 + img.data[i + 2] * 0.114) | 0;
+    }
+    return { gray, w, h };
+  }
+
+  function motionInRegion(prev, curr, region) {
+    if (!prev || prev.w !== curr.w || prev.h !== curr.h) return 0;
+    const { w, h } = curr;
+    const x0 = Math.max(0, Math.floor(region.x)), y0 = Math.max(0, Math.floor(region.y));
+    const x1 = Math.min(w, Math.floor(region.x + region.w)), y1 = Math.min(h, Math.floor(region.y + region.h));
+    if (x1 <= x0 || y1 <= y0) return 0;
+    let sum = 0, count = 0;
+    for (let y = y0; y < y1; y += 2) {
+      for (let x = x0; x < x1; x += 2) {
+        sum += Math.abs(curr.gray[y * w + x] - prev.gray[y * w + x]);
+        count++;
+      }
+    }
+    return count ? sum / count : 0;
+  }
+
+  function drawBox(p, color, label) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(p.x, p.y, p.w, p.h);
+    ctx.font = 'bold 14px sans-serif';
+    const pad = 4, tw = ctx.measureText(label).width;
+    ctx.fillStyle = color;
+    ctx.fillRect(p.x, p.y - 20, tw + pad * 2, 20);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, p.x + pad, p.y - 6);
+  }
+
+  function drawSkeleton(pose) {
+    const kp = Object.fromEntries(pose.keypoints.map((k) => [k.name, k]));
+    const pairs = [
+      ['left_shoulder', 'left_elbow'], ['left_elbow', 'left_wrist'],
+      ['right_shoulder', 'right_elbow'], ['right_elbow', 'right_wrist'],
+      ['left_shoulder', 'right_shoulder'], ['left_hip', 'right_hip'],
+      ['left_shoulder', 'left_hip'], ['right_shoulder', 'right_hip'],
+    ];
+    ctx.strokeStyle = '#2ecc71';
+    ctx.lineWidth = 2;
+    for (const [a, b] of pairs) {
+      const ka = kp[a], kb = kp[b];
+      if (ka && kb && ka.score > 0.3 && kb.score > 0.3) {
+        ctx.beginPath();
+        ctx.moveTo(ka.x, ka.y); ctx.lineTo(kb.x, kb.y);
+        ctx.stroke();
+      }
+    }
+    for (const k of pose.keypoints) {
+      if (k.score > 0.3) {
+        ctx.fillStyle = '#2ecc71';
+        ctx.beginPath(); ctx.arc(k.x, k.y, 3, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+
+  function detectPunches(poses, now) {
+    if (!optPunch.checked) return;
+    const velThreshold = parseFloat(punchVel.value);
+    const seenIds = new Set();
+    for (const pose of poses) {
+      const id = pose.id ?? poses.indexOf(pose);
+      seenIds.add(id);
+      const kp = Object.fromEntries(pose.keypoints.map((k) => [k.name, k]));
+      const prev = wristHistory.get(id) || {};
+      const next = {};
+      for (const side of ['left', 'right']) {
+        const wrist = kp[`${side}_wrist`];
+        const shoulder = kp[`${side}_shoulder`];
+        const elbow = kp[`${side}_elbow`];
+        if (!wrist || wrist.score < 0.3) { next[side] = null; continue; }
+        next[side] = { x: wrist.x, y: wrist.y, t: now };
+        const p = prev[side];
+        if (p && shoulder && elbow && shoulder.score > 0.3 && elbow.score > 0.3) {
+          const dt = (now - p.t) / 1000;
+          if (dt > 0.01 && dt < 0.4) {
+            const dx = wrist.x - p.x, dy = wrist.y - p.y;
+            const vel = Math.hypot(dx, dy) / dt;
+            const armLen = Math.hypot(elbow.x - shoulder.x, elbow.y - shoulder.y) +
+                           Math.hypot(wrist.x - elbow.x, wrist.y - elbow.y);
+            const extension = Math.hypot(wrist.x - shoulder.x, wrist.y - shoulder.y);
+            const ratio = extension / Math.max(1, armLen);
+            if (vel > velThreshold && ratio > 0.7) {
+              drawBox({ x: wrist.x - 28, y: wrist.y - 28, w: 56, h: 56 }, '#b557ff', `PUNCH ${vel.toFixed(0)}`);
+              alertOnce(`punch_${id}_${side}`, 'punch', `punch_${side}`,
+                `Punch (${side} hand, ${vel.toFixed(0)} px/s)`);
+            }
+          }
+        }
+      }
+      wristHistory.set(id, next);
+    }
+    for (const id of [...wristHistory.keys()]) if (!seenIds.has(id)) wristHistory.delete(id);
+  }
+
+  async function loadFaceModels() {
+    if (faceModelsLoaded) return;
+    if (faceLoading) return faceLoading;
+    setStatus(msFace, 'loading…', 'pending');
+    const url = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
+    faceLoading = (async () => {
+      await faceapi.nets.tinyFaceDetector.loadFromUri(url);
+      await faceapi.nets.faceLandmark68Net.loadFromUri(url);
+      await faceapi.nets.faceRecognitionNet.loadFromUri(url);
+      faceModelsLoaded = true;
+      setStatus(msFace, 'ready', 'ready');
+    })();
+    return faceLoading;
+  }
+
+  function renderWatchlist() {
+    if (watchlist.length === 0) {
+      watchListEl.innerHTML = '<div class="empty">No watchlist entries.</div>';
+      return;
+    }
+    watchListEl.innerHTML = '';
+    for (const entry of watchlist) {
+      const div = document.createElement('div');
+      div.className = 'watch-item';
+      const img = document.createElement('img'); img.src = entry.thumb;
+      const name = document.createElement('div'); name.className = 'name'; name.textContent = entry.name;
+      const btn = document.createElement('button'); btn.textContent = 'Remove';
+      btn.onclick = () => { watchlist = watchlist.filter((w) => w !== entry); renderWatchlist(); };
+      div.append(img, name, btn);
+      watchListEl.appendChild(div);
+    }
+  }
+
+  async function addWatchlistEntry(file, name) {
+    await loadFaceModels();
+    const img = await faceapi.bufferToImage(file);
+    const detection = await faceapi
+      .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.4 }))
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+    if (!detection) throw new Error('No face found in the image');
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = 88; thumbCanvas.height = 88;
+    const tctx = thumbCanvas.getContext('2d');
+    const b = detection.detection.box;
+    const pad = Math.min(b.width, b.height) * 0.25;
+    tctx.drawImage(img, Math.max(0, b.x - pad), Math.max(0, b.y - pad),
+      b.width + pad * 2, b.height + pad * 2, 0, 0, 88, 88);
+    watchlist.push({ name, descriptor: detection.descriptor, thumb: thumbCanvas.toDataURL('image/jpeg', 0.8) });
+    renderWatchlist();
+  }
+
+  watchAdd.addEventListener('click', async () => {
+    const name = watchName.value.trim();
+    const file = watchFile.files[0];
+    if (!name || !file) { alert('Provide a name AND select an image.'); return; }
+    watchAdd.disabled = true;
+    watchAdd.textContent = 'Loading…';
+    try {
+      await addWatchlistEntry(file, name);
+      watchName.value = ''; watchFile.value = '';
+      logEvent('info', `Watchlist added: ${name}`);
+      if (!optFace.checked) optFace.checked = true;
+    } catch (e) {
+      alert('Failed: ' + e.message);
+    } finally {
+      watchAdd.disabled = false;
+      watchAdd.textContent = 'Add';
+    }
+  });
+
+  async function detectWatchlistFaces() {
+    if (!optFace.checked || !faceModelsLoaded || watchlist.length === 0) {
+      cachedFaceDetections = [];
+      return;
+    }
+    try {
+      const detections = await faceapi
+        .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+        .withFaceLandmarks()
+        .withFaceDescriptors();
+      cachedFaceDetections = detections.map((d) => {
+        let best = { dist: Infinity, name: null };
+        for (const entry of watchlist) {
+          const dist = faceapi.euclideanDistance(d.descriptor, entry.descriptor);
+          if (dist < best.dist) best = { dist, name: entry.name };
+        }
+        return { box: d.detection.box, best };
+      });
+    } catch (e) {
+      cachedFaceDetections = [];
+    }
+  }
+
+  function drawFaces() {
+    const thresh = parseFloat(faceThresh.value);
+    faceCountEl.textContent = `faces: ${cachedFaceDetections.length}`;
+    for (const f of cachedFaceDetections) {
+      const box = { x: f.box.x, y: f.box.y, w: f.box.width, h: f.box.height };
+      if (f.best.name && f.best.dist < thresh) {
+        drawBox(box, '#b557ff', `${f.best.name} (${f.best.dist.toFixed(2)})`);
+        alertOnce(`watch_${f.best.name}`, 'watchlist', `watchlist_${f.best.name.replace(/\s/g, '_')}`,
+          `Watchlist match: ${f.best.name} (distance ${f.best.dist.toFixed(2)})`);
+      } else {
+        drawBox(box, '#666', 'face');
+      }
+    }
+  }
+
+  async function loop() {
+    if (!running) return;
+    const now = performance.now();
+    if (lastFrameTime) fpsEl.textContent = `${(1000 / (now - lastFrameTime)).toFixed(1)} fps`;
+    lastFrameTime = now;
+    frameCount++;
+
+    const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+    if (overlay.width !== vw) overlay.width = vw;
+    if (overlay.height !== vh) overlay.height = vh;
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+    let predictions = [];
+    try { predictions = await objModel.detect(video, 20, parseFloat(sensitivity.value)); } catch (e) {}
+
+    const persons = [], weapons = [];
+    for (const p of predictions) {
+      const box = { x: p.bbox[0], y: p.bbox[1], w: p.bbox[2], h: p.bbox[3], score: p.score, cls: p.class };
+      if (p.class === 'person') persons.push(box);
+      else if (WEAPON_CLASSES.has(p.class)) weapons.push(box);
+    }
+    countsEl.textContent = `persons: ${persons.length}`;
+
+    for (const w of weapons) drawBox(w, '#ff3b3b', `${w.cls} ${(w.score * 100).toFixed(0)}%`);
+    for (const p of persons) drawBox(p, '#4f8cff', `person ${(p.score * 100).toFixed(0)}%`);
+
+    if (weapons.length > 0) {
+      const w = weapons[0];
+      alertOnce('weapon_' + w.cls, 'knife', `weapon_${w.cls.replace(/\s/g, '_')}`, `Weapon detected: ${w.cls}`);
+    }
+
+    let poses = [];
+    if (poseDetector && (optPunch.checked || persons.length > 0) && frameCount % 1 === 0) {
+      try { poses = await poseDetector.estimatePoses(video, { flipHorizontal: false }); } catch (e) {}
+      for (const pose of poses) drawSkeleton(pose);
+      detectPunches(poses, now);
+    }
+
+    const small = { w: Math.floor(vw / 4), h: Math.floor(vh / 4) };
+    let currGray = null;
+    if (persons.length >= 2) currGray = getGrayFromVideo(small.w, small.h);
+    if (persons.length >= 2 && currGray) {
+      const motionThreshold = parseFloat(motionInput.value);
+      let triggered = false;
+      for (let i = 0; i < persons.length && !triggered; i++) {
+        for (let j = i + 1; j < persons.length && !triggered; j++) {
+          const a = persons[i], b = persons[j];
+          const { iou: iouVal, overlap } = iou(a, b);
+          if (iouVal > 0.05 && overlap) {
+            const scaled = {
+              x: overlap.x * (small.w / vw), y: overlap.y * (small.h / vh),
+              w: overlap.w * (small.w / vw), h: overlap.h * (small.h / vh),
+            };
+            const m = motionInRegion(prevGray, currGray, scaled);
+            if (m > motionThreshold) {
+              drawBox(overlap, '#ffb020', `FIGHT? m=${m.toFixed(0)}`);
+              alertOnce('fight', 'fight', 'fight',
+                `Possible fight: persons in contact, motion=${m.toFixed(0)}`);
+              triggered = true;
+            } else {
+              drawBox(overlap, '#888', `contact m=${m.toFixed(0)}`);
+            }
+          }
+        }
+      }
+    }
+    prevGray = currGray || prevGray;
+
+    if (optFace.checked && faceModelsLoaded && frameCount % 6 === 0) {
+      detectWatchlistFaces();
+    }
+    drawFaces();
+
+    requestAnimationFrame(loop);
+  }
+
+  optFace.addEventListener('change', async () => {
+    if (optFace.checked && !faceModelsLoaded) {
+      try { await loadFaceModels(); } catch (e) {
+        setStatus(msFace, 'failed', 'pending');
+        optFace.checked = false;
+        alert('Face models failed to load: ' + e.message);
+      }
+    }
+  });
+
+  async function start() {
+    startBtn.disabled = true;
+    setBadge('Loading object model…', false);
+    try {
+      if (!objModel) {
+        setStatus(msObj, 'loading…', 'pending');
+        objModel = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+        setStatus(msObj, 'ready', 'ready');
+      }
+      if (!poseDetector) {
+        setStatus(msPose, 'loading…', 'pending');
+        poseDetector = await poseDetection.createDetector(
+          poseDetection.SupportedModels.MoveNet,
+          {
+            modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING,
+            enableTracking: true,
+            trackerType: poseDetection.TrackerType.BoundingBox,
+          }
+        );
+        setStatus(msPose, 'ready', 'ready');
+      }
+      if (optFace.checked) {
+        try { await loadFaceModels(); } catch (e) { setStatus(msFace, 'failed', 'pending'); optFace.checked = false; }
+      }
+
+      stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+      video.srcObject = stream;
+      await new Promise((res) => { video.onloadedmetadata = () => { video.play(); res(); }; });
+
+      if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+
+      running = true;
+      stopBtn.disabled = false;
+      setBadge('Live', true);
+      logEvent('info', 'Detection started');
+      requestAnimationFrame(loop);
+    } catch (e) {
+      console.error(e);
+      setBadge('Error: ' + e.message, false);
+      startBtn.disabled = false;
+    }
+  }
+
+  function stop() {
+    running = false;
+    if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+    video.srcObject = null;
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    setBadge('Stopped', false);
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    logEvent('info', 'Detection stopped');
+  }
+
+  startBtn.addEventListener('click', start);
+  stopBtn.addEventListener('click', stop);
+  $('clearLog').addEventListener('click', () => {
+    logEntries = [];
+    logEl.innerHTML = '<div class="empty">No events yet.</div>';
+  });
+  $('downloadLog').addEventListener('click', () => {
+    const text = logEntries.map((e) => `[${e.iso}] ${e.kind.toUpperCase()}: ${e.message}`).join('\n');
+    const blob = new Blob([text || 'No events.'], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `violation_log_${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  setBadge('Idle — press Start camera', false);
+})();
+</script>
+</body>
+</html>
